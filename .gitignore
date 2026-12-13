@@ -1,0 +1,7 @@
+# Compiled binaries & test artifacts
+/http-gateway
+*.exe
+*.test
+*.out
+coverage.*
+.DS_Store
