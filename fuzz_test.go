@@ -58,3 +58,20 @@ func FuzzHandleJSONRPC(f *testing.F) {
 		}, payload, next)
 	})
 }
+
+func FuzzOutputGuardApply(f *testing.F) {
+	og := mcpguard.NewOutputGuard(mcpguard.OutputGuardConfig{
+		MaxOutputBytes:     512,
+		TruncateOnOverflow: true,
+		RedactSecrets:      true,
+		RedactPII:          true,
+	})
+
+	f.Add([]byte(`{"msg":"hello world"}`))
+	f.Add([]byte(`{"token":"sk-proj-1234567890abcdefghijklmnop","email":"a@b.com"}`))
+	f.Add([]byte(`{"jwt":"Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U"}`))
+
+	f.Fuzz(func(_ *testing.T, data []byte) {
+		_, _, _ = og.Apply(json.RawMessage(data))
+	})
+}

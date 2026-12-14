@@ -100,3 +100,42 @@ func BenchmarkGuardHTTPMiddleware(b *testing.B) {
 		}
 	}
 }
+
+func BenchmarkGuardFullDuplexWithRateLimitAndRedaction(b *testing.B) {
+	guard := mcpguard.New(
+		mcpguard.WithAllowedTools("search_docs"),
+		mcpguard.WithSchema("search_docs", mcpguard.MustParseSchema(json.RawMessage(`{
+			"type": "object",
+			"required": ["query"],
+			"properties": {"query": {"type": "string", "minLength": 1}}
+		}`))),
+		mcpguard.WithRateLimit(mcpguard.RateLimitConfig{DefaultRPS: 1_000_000, DefaultBurst: 1_000_000}),
+		mcpguard.WithBulkhead(mcpguard.BulkheadConfig{DefaultLimit: 64}),
+		mcpguard.WithTenantCircuitBreaker(mcpguard.BreakerConfig{FailureThreshold: 5}),
+		mcpguard.WithBudget(mcpguard.BudgetConfig{MaxSteps: 1_000_000_000}),
+		mcpguard.WithOutputGuard(mcpguard.OutputGuardConfig{
+			MaxOutputBytes: 64 << 10,
+			RedactSecrets:  true,
+			RedactPII:      true,
+		}),
+	)
+
+	call := mcpguard.Call{
+		TenantID:        "tenant-bench",
+		SessionID:       "sess-bench",
+		Tool:            "search_docs",
+		Arguments:       json.RawMessage(`{"query":"mcp guardrails"}`),
+		EstimatedTokens: 64,
+	}
+	handler := func(_ context.Context, _ mcpguard.Call) (json.RawMessage, error) {
+		return json.RawMessage(`{"result":"clean response with zero leaked secrets"}`), nil
+	}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := guard.Execute(context.Background(), call, handler); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

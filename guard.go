@@ -33,47 +33,59 @@ type Hooks struct {
 
 // Stats captures atomic runtime counters for a Guard instance.
 type Stats struct {
-	TotalCalls       uint64
-	Allowed          uint64
-	Rejected         uint64
-	DedupeHits       uint64
-	ToolErrors       uint64
-	TimedOut         uint64
-	PolicyRejected   uint64
-	SchemaRejected   uint64
-	BudgetRejected   uint64
-	BulkheadRejected uint64
-	BreakerRejected  uint64
+	TotalCalls        uint64
+	Allowed           uint64
+	Rejected          uint64
+	DedupeHits        uint64
+	ToolErrors        uint64
+	TimedOut          uint64
+	Retries           uint64
+	Redactions        uint64
+	PolicyRejected    uint64
+	SchemaRejected    uint64
+	RateLimitRejected uint64
+	BudgetRejected    uint64
+	BulkheadRejected  uint64
+	BreakerRejected   uint64
+	OutputRejected    uint64
 }
 
-// Guard orchestrates deterministic tool policies, schema validation, idempotency
-// deduplication, per-session budgets, per-tenant bulkheads, circuit breakers,
-// and execution timeouts around MCP / AI Agent tool calls.
+// Guard orchestrates full-duplex guardrails around MCP / AI Agent tool calls:
+// policy ACL, schema validation, idempotency deduplication, token-bucket rate
+// limiting, per-session budgets, per-tenant bulkheads, circuit breakers,
+// timeouts, Full-Jitter retries, and egress output size/PII/secret guardrails.
 type Guard struct {
 	mu              sync.RWMutex
 	policy          *Policy
 	schemas         map[string]*Schema
 	idempotency     IdempotencyStore
+	rateLimiter     *RateLimiter
 	bulkhead        *TenantBulkhead
 	breaker         *CircuitBreaker
 	breakerByTenant bool
 	budget          *BudgetTracker
+	retry           *retryPolicy
+	outputGuard     *OutputGuard
 	defaultTimeout  time.Duration
 	toolTimeouts    map[string]time.Duration
 	hooks           Hooks
 	logger          *slog.Logger
 
-	totalCalls       atomic.Uint64
-	allowed          atomic.Uint64
-	rejected         atomic.Uint64
-	dedupeHits       atomic.Uint64
-	toolErrors       atomic.Uint64
-	timedOut         atomic.Uint64
-	policyRejected   atomic.Uint64
-	schemaRejected   atomic.Uint64
-	budgetRejected   atomic.Uint64
-	bulkheadRejected atomic.Uint64
-	breakerRejected  atomic.Uint64
+	totalCalls        atomic.Uint64
+	allowed           atomic.Uint64
+	rejected          atomic.Uint64
+	dedupeHits        atomic.Uint64
+	toolErrors        atomic.Uint64
+	timedOut          atomic.Uint64
+	retries           atomic.Uint64
+	redactions        atomic.Uint64
+	policyRejected    atomic.Uint64
+	schemaRejected    atomic.Uint64
+	rateLimitRejected atomic.Uint64
+	budgetRejected    atomic.Uint64
+	bulkheadRejected  atomic.Uint64
+	breakerRejected   atomic.Uint64
+	outputRejected    atomic.Uint64
 }
 
 // Option configures a Guard.
@@ -137,6 +149,13 @@ func WithMemoryIdempotency(ttl time.Duration, maxItems int) Option {
 	}
 }
 
+// WithRateLimit enables per-tenant and per-tool token-bucket rate limiting.
+func WithRateLimit(cfg RateLimitConfig) Option {
+	return func(g *Guard) {
+		g.rateLimiter = NewRateLimiter(cfg)
+	}
+}
+
 // WithBulkhead enables per-tenant concurrency isolation.
 func WithBulkhead(cfg BulkheadConfig) Option {
 	return func(g *Guard) {
@@ -163,6 +182,22 @@ func WithTenantCircuitBreaker(cfg BreakerConfig) Option {
 func WithBudget(cfg BudgetConfig) Option {
 	return func(g *Guard) {
 		g.budget = NewBudgetTracker(cfg)
+	}
+}
+
+// WithRetry enables automatic exponential backoff retries with Full Jitter for
+// transient tool execution failures.
+func WithRetry(cfg RetryConfig) Option {
+	return func(g *Guard) {
+		g.retry = newRetryPolicy(cfg)
+	}
+}
+
+// WithOutputGuard enables egress output size caps and secret/PII redaction
+// before tool responses are returned or cached.
+func WithOutputGuard(cfg OutputGuardConfig) Option {
+	return func(g *Guard) {
+		g.outputGuard = NewOutputGuard(cfg)
 	}
 }
 
@@ -231,17 +266,21 @@ func (g *Guard) RegisterRawSchema(toolName string, raw json.RawMessage) error {
 // Stats returns a snapshot of atomic guard counters.
 func (g *Guard) Stats() Stats {
 	return Stats{
-		TotalCalls:       g.totalCalls.Load(),
-		Allowed:          g.allowed.Load(),
-		Rejected:         g.rejected.Load(),
-		DedupeHits:       g.dedupeHits.Load(),
-		ToolErrors:       g.toolErrors.Load(),
-		TimedOut:         g.timedOut.Load(),
-		PolicyRejected:   g.policyRejected.Load(),
-		SchemaRejected:   g.schemaRejected.Load(),
-		BudgetRejected:   g.budgetRejected.Load(),
-		BulkheadRejected: g.bulkheadRejected.Load(),
-		BreakerRejected:  g.breakerRejected.Load(),
+		TotalCalls:        g.totalCalls.Load(),
+		Allowed:           g.allowed.Load(),
+		Rejected:          g.rejected.Load(),
+		DedupeHits:        g.dedupeHits.Load(),
+		ToolErrors:        g.toolErrors.Load(),
+		TimedOut:          g.timedOut.Load(),
+		Retries:           g.retries.Load(),
+		Redactions:        g.redactions.Load(),
+		PolicyRejected:    g.policyRejected.Load(),
+		SchemaRejected:    g.schemaRejected.Load(),
+		RateLimitRejected: g.rateLimitRejected.Load(),
+		BudgetRejected:    g.budgetRejected.Load(),
+		BulkheadRejected:  g.bulkheadRejected.Load(),
+		BreakerRejected:   g.breakerRejected.Load(),
+		OutputRejected:    g.outputRejected.Load(),
 	}
 }
 
@@ -275,7 +314,7 @@ func (g *Guard) execute(ctx context.Context, call Call, handler Handler) (json.R
 		}
 	}
 
-	// 2. Deterministic schema validation (fail fast before touching budgets/breakers).
+	// 2. Deterministic schema validation (fail fast before touching rate limits/budgets/breakers).
 	if schema := g.getSchema(call.Tool); schema != nil {
 		if err := schema.ValidateRaw(call.Arguments); err != nil {
 			return nil, false, g.reject(call, err)
@@ -283,7 +322,14 @@ func (g *Guard) execute(ctx context.Context, call Call, handler Handler) (json.R
 	}
 
 	runProtected := func(execCtx context.Context) (json.RawMessage, error) {
-		// 3. Per-session budget guardrail (rolled back if bulkhead/breaker rejects).
+		// 3. Per-tenant / per-tool token-bucket rate limiting.
+		if g.rateLimiter != nil {
+			if err := g.rateLimiter.Allow(execCtx, call.TenantID, call.Tool); err != nil {
+				return nil, g.reject(call, err)
+			}
+		}
+
+		// 4. Per-session budget guardrail (rolled back if bulkhead/breaker rejects).
 		budgetReserved := false
 		if g.budget != nil && call.SessionID != "" {
 			if err := g.budget.Reserve(call.SessionID, call.EstimatedTokens); err != nil {
@@ -292,7 +338,7 @@ func (g *Guard) execute(ctx context.Context, call Call, handler Handler) (json.R
 			budgetReserved = true
 		}
 
-		// 4. Per-tenant bulkhead isolation.
+		// 5. Per-tenant bulkhead isolation.
 		releaseBulkhead, err := g.bulkhead.Acquire(execCtx, call.TenantID)
 		if err != nil {
 			if budgetReserved {
@@ -302,40 +348,48 @@ func (g *Guard) execute(ctx context.Context, call Call, handler Handler) (json.R
 		}
 		defer releaseBulkhead()
 
-		// 5. Three-state circuit breaker.
-		recordBreaker, err := g.breaker.Allow(g.breakerKey(call.TenantID, call.Tool))
-		if err != nil {
-			if budgetReserved {
-				g.budget.Refund(call.SessionID, 1, call.EstimatedTokens)
-			}
-			return nil, g.reject(call, err)
+		// 6. Circuit breaker + timeout + optional Full-Jitter retry loop.
+		maxAttempts := 1
+		if g.retry != nil && g.retry.eligible(call) {
+			maxAttempts = g.retry.maxAttempts
 		}
 
-		// 6. Optional per-tool or default execution timeout.
-		timeout := g.timeoutFor(call.Tool)
-		handlerCtx := execCtx
-		var cancelTimeout context.CancelFunc
-		if timeout > 0 {
-			handlerCtx, cancelTimeout = context.WithTimeout(execCtx, timeout)
-			defer cancelTimeout()
-		}
-
-		g.allowed.Add(1)
 		start := time.Now()
-		succeeded := false
-		defer func() {
-			recordBreaker(succeeded)
-		}()
+		var (
+			out     json.RawMessage
+			execErr error
+		)
 
-		out, execErr := handler(handlerCtx, call)
-		if execErr != nil && timeout > 0 && errors.Is(handlerCtx.Err(), context.DeadlineExceeded) && execCtx.Err() == nil {
-			g.timedOut.Add(1)
-			execErr = fmt.Errorf("%w (%s): %w", ErrExecutionTimeout, timeout, execErr)
+		for attempt := 1; attempt <= maxAttempts; attempt++ {
+			recordBreaker, cbErr := g.breaker.Allow(g.breakerKey(call.TenantID, call.Tool))
+			if cbErr != nil {
+				if attempt == 1 && budgetReserved {
+					g.budget.Refund(call.SessionID, 1, call.EstimatedTokens)
+				}
+				return nil, g.reject(call, cbErr)
+			}
+			if attempt == 1 {
+				g.allowed.Add(1)
+			}
+
+			out, execErr = g.invokeWithTimeout(execCtx, call, handler)
+			recordBreaker(execErr == nil)
+
+			if execErr == nil {
+				break
+			}
+
+			if attempt >= maxAttempts || g.retry == nil || !g.retry.shouldRetry(execErr) {
+				break
+			}
+			g.retries.Add(1)
+			if sleepErr := sleepWithContext(execCtx, g.retry.backoff(attempt)); sleepErr != nil {
+				execErr = sleepErr
+				break
+			}
 		}
 
-		if execErr == nil {
-			succeeded = true
-		} else {
+		if execErr != nil {
 			g.toolErrors.Add(1)
 			if g.logger != nil {
 				g.logger.WarnContext(execCtx, "mcpguard tool execution failed",
@@ -346,15 +400,41 @@ func (g *Guard) execute(ctx context.Context, call Call, handler Handler) (json.R
 					slog.String("error", execErr.Error()),
 				)
 			}
+			if g.hooks.OnComplete != nil {
+				g.hooks.OnComplete(call, time.Since(start), execErr)
+			}
+			return out, execErr
+		}
+
+		// 7. Egress output guardrail (runs BEFORE idempotency caching so raw secrets are never cached).
+		if g.outputGuard != nil {
+			sanitized, redactions, outErr := g.outputGuard.Apply(out)
+			if redactions > 0 {
+				g.redactions.Add(uint64(redactions))
+				if g.logger != nil {
+					g.logger.InfoContext(execCtx, "mcpguard redacted sensitive output",
+						slog.String("tenant", call.TenantID),
+						slog.String("tool", call.Tool),
+						slog.Int("redactions", redactions),
+					)
+				}
+			}
+			if outErr != nil {
+				if g.hooks.OnComplete != nil {
+					g.hooks.OnComplete(call, time.Since(start), outErr)
+				}
+				return nil, g.reject(call, outErr)
+			}
+			out = sanitized
 		}
 
 		if g.hooks.OnComplete != nil {
-			g.hooks.OnComplete(call, time.Since(start), execErr)
+			g.hooks.OnComplete(call, time.Since(start), nil)
 		}
-		return out, execErr
+		return out, nil
 	}
 
-	// 7. Idempotency deduplication (wraps protected execution so retries never double-execute).
+	// 8. Idempotency deduplication (wraps protected execution so retries never double-execute).
 	if g.idempotency != nil && call.IdempotencyKey != "" {
 		scopedKey := g.idempotencyKey(call)
 		out, hit, err := g.idempotency.Do(ctx, scopedKey, runProtected)
@@ -376,6 +456,23 @@ func (g *Guard) execute(ctx context.Context, call Call, handler Handler) (json.R
 
 	out, err := runProtected(ctx)
 	return out, false, err
+}
+
+func (g *Guard) invokeWithTimeout(ctx context.Context, call Call, handler Handler) (json.RawMessage, error) {
+	timeout := g.timeoutFor(call.Tool)
+	handlerCtx := ctx
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		handlerCtx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+
+	out, err := handler(handlerCtx, call)
+	if err != nil && timeout > 0 && errors.Is(handlerCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
+		g.timedOut.Add(1)
+		return out, fmt.Errorf("%w (%s): %w", ErrExecutionTimeout, timeout, err)
+	}
+	return out, err
 }
 
 func (g *Guard) getSchema(toolName string) *Schema {
@@ -417,12 +514,16 @@ func (g *Guard) reject(call Call, err error) error {
 		g.policyRejected.Add(1)
 	case errors.Is(err, ErrSchemaValidation):
 		g.schemaRejected.Add(1)
+	case errors.Is(err, ErrRateLimited):
+		g.rateLimitRejected.Add(1)
 	case errors.Is(err, ErrStepBudgetExceeded), errors.Is(err, ErrTokenBudgetExceeded):
 		g.budgetRejected.Add(1)
 	case errors.Is(err, ErrBulkheadFull):
 		g.bulkheadRejected.Add(1)
 	case errors.Is(err, ErrCircuitOpen):
 		g.breakerRejected.Add(1)
+	case errors.Is(err, ErrOutputTooLarge):
+		g.outputRejected.Add(1)
 	}
 	if g.logger != nil {
 		g.logger.Warn("mcpguard rejected tool call",

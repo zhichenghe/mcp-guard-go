@@ -150,27 +150,7 @@ func (g *Guard) HandleJSONRPC(
 // HTTPMiddleware wraps an MCP JSON-RPC 2.0 HTTP handler and enforces Guard
 // policies on every "tools/call" request while passing all other methods through.
 func (g *Guard) HTTPMiddleware(next http.Handler, cfg ...HTTPMiddlewareConfig) http.Handler {
-	var c HTTPMiddlewareConfig
-	if len(cfg) > 0 {
-		c = cfg[0]
-	}
-	if c.MaxBodyBytes <= 0 {
-		c.MaxBodyBytes = 4 << 20 // 4 MiB
-	}
-	if c.ExtractTenant == nil {
-		c.ExtractTenant = func(r *http.Request) string { return r.Header.Get("X-Tenant-ID") }
-	}
-	if c.ExtractSession == nil {
-		c.ExtractSession = func(r *http.Request) string {
-			if id := r.Header.Get("Mcp-Session-Id"); id != "" {
-				return id
-			}
-			return r.Header.Get("X-Session-ID")
-		}
-	}
-	if c.ExtractIdempotencyKey == nil {
-		c.ExtractIdempotencyKey = func(r *http.Request) string { return r.Header.Get("X-Idempotency-Key") }
-	}
+	c := normalizeHTTPConfig(cfg)
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
