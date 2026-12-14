@@ -16,6 +16,8 @@ type RateQuota struct {
 	Burst int
 }
 
+const defaultMaxRateBuckets = 50_000
+
 // RateLimitConfig configures per-tenant and per-tool token-bucket rate limiting.
 type RateLimitConfig struct {
 	// DefaultRPS is the default sustained requests/sec limit per bucket (<= 0 disables default).
@@ -36,6 +38,13 @@ type RateLimitConfig struct {
 	// WaitTimeout bounds how long Allow waits for a token before returning ErrRateLimited.
 	// If <= 0, Allow rejects immediately when the bucket is empty.
 	WaitTimeout time.Duration
+
+	// MaxBuckets caps tracked token buckets in memory. Defaults to 50,000.
+	MaxBuckets int
+
+	// IdleTTL evicts buckets idle longer than this duration when capacity is reached.
+	// Defaults to 10 minutes.
+	IdleTTL time.Duration
 }
 
 type tokenBucket struct {
@@ -53,6 +62,8 @@ type RateLimiter struct {
 	toolLimits   map[string]RateQuota
 	keyByTool    bool
 	waitTimeout  time.Duration
+	maxBuckets   int
+	idleTTL      time.Duration
 	now          func() time.Time
 	buckets      map[string]*tokenBucket
 }
@@ -67,12 +78,22 @@ func NewRateLimiter(cfg RateLimitConfig) *RateLimiter {
 	for k, v := range cfg.ToolLimits {
 		toolLimits[k] = v
 	}
+	maxBuckets := cfg.MaxBuckets
+	if maxBuckets <= 0 {
+		maxBuckets = defaultMaxRateBuckets
+	}
+	idleTTL := cfg.IdleTTL
+	if idleTTL <= 0 {
+		idleTTL = 10 * time.Minute
+	}
 	return &RateLimiter{
 		defaultQuota: RateQuota{RPS: cfg.DefaultRPS, Burst: cfg.DefaultBurst},
 		tenantLimits: tenantLimits,
 		toolLimits:   toolLimits,
 		keyByTool:    cfg.KeyByTool,
 		waitTimeout:  cfg.WaitTimeout,
+		maxBuckets:   maxBuckets,
+		idleTTL:      idleTTL,
 		now:          time.Now,
 		buckets:      make(map[string]*tokenBucket),
 	}
@@ -144,6 +165,7 @@ func (rl *RateLimiter) reserve(key string, rps, burst float64) time.Duration {
 	now := rl.now()
 	b, ok := rl.buckets[key]
 	if !ok {
+		rl.evictIfNeededLocked(now)
 		b = &tokenBucket{
 			tokens:   burst,
 			burst:    burst,
@@ -172,5 +194,34 @@ func (rl *RateLimiter) cancelReservation(key string) {
 	defer rl.mu.Unlock()
 	if b, ok := rl.buckets[key]; ok {
 		b.tokens = math.Min(b.burst, b.tokens+1.0)
+	}
+}
+
+func (rl *RateLimiter) evictIfNeededLocked(now time.Time) {
+	if len(rl.buckets) < rl.maxBuckets {
+		return
+	}
+	for k, b := range rl.buckets {
+		if now.Sub(b.lastTime) >= rl.idleTTL {
+			delete(rl.buckets, k)
+		}
+	}
+	if len(rl.buckets) < rl.maxBuckets {
+		return
+	}
+	var (
+		oldestKey  string
+		oldestTime time.Time
+		first      = true
+	)
+	for k, b := range rl.buckets {
+		if first || b.lastTime.Before(oldestTime) {
+			oldestKey = k
+			oldestTime = b.lastTime
+			first = false
+		}
+	}
+	if !first {
+		delete(rl.buckets, oldestKey)
 	}
 }

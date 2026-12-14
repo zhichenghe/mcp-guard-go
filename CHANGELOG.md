@@ -2,6 +2,15 @@
 
 All notable changes to `mcp-guard-go` are documented in this file.
 
+## [v0.4.0] - 2026-12-14
+
+### Added
+- **Standalone Zero-Dependency MCP Sidecar Proxy (`cmd/mcp-guard-proxy`)**: Drop-in reverse proxy binary (`go install github.com/zhichenghe/mcp-guard-go/cmd/mcp-guard-proxy@latest`) usable in front of **any** Python FastMCP, TypeScript, Go, or Rust HTTP MCP server via declarative JSON config (`guard.example.json`), with immediate SSE flushing (`FlushInterval: -1`), `/metrics`, `/healthz`, and graceful `SIGINT`/`SIGTERM` shutdown.
+- **Real-World FastMCP / Pydantic / Zod JSON Schema Compatibility (`schema.go`)**: Custom `Schema.UnmarshalJSON` supporting union type arrays (`"type": ["string", "null"]`), `anyOf`, `oneOf`, `allOf`, and `nullable`.
+- **MCP `result.isError: true` Failure Detection (`mcp.go`, `client.go`)**: Automatically detects `result.isError: true` on `tools/call` responses (`ErrMCPToolError`, configurable via `IgnoreToolIsError`) so failed tool calls are never cached in `IdempotencyStore` and accurately trip circuit breakers while still forwarding the original MCP payload.
+- **Live SSE Streaming & JSON-RPC 2.0 Batch Support (`mcp.go`, `client.go`)**: `responseCapture` now implements `http.Flusher` and switches to unbuffered pass-through streaming on `text/event-stream`; `RoundTripper` returns live SSE bodies without `io.ReadAll`; `HandleJSONRPC`, `HTTPMiddleware`, and `RoundTripper` cleanly handle JSON-RPC batch arrays (`[{...}]`).
+- **Bounded Memory & TTL Eviction (`budget.go`, `ratelimit.go`, `breaker.go`)**: Added `SessionTTL`/`MaxSessions` to `BudgetTracker` and `MaxBuckets`/`IdleTTL` to `RateLimiter` and `CircuitBreaker` (preserving open circuits) to prevent unbounded memory growth in long-running gateways.
+
 ## [v0.3.0] - 2026-12-14
 
 ### Added

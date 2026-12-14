@@ -14,6 +14,8 @@ const (
 	BreakerHalfOpen BreakerState = "half-open"
 )
 
+const defaultMaxBreakerBuckets = 50_000
+
 // BreakerConfig configures the three-state circuit breaker.
 type BreakerConfig struct {
 	// FailureThreshold is the number of consecutive failures required to open the circuit.
@@ -31,6 +33,14 @@ type BreakerConfig struct {
 	// SuccessThreshold is the consecutive successes in Half-Open required to close the circuit.
 	// Defaults to 1.
 	SuccessThreshold int
+
+	// MaxBuckets caps tracked circuit breaker buckets in memory. Defaults to 50,000.
+	// Only idle Closed buckets are evicted; Open and Half-Open circuits are preserved.
+	MaxBuckets int
+
+	// IdleTTL evicts idle Closed buckets older than this duration when capacity is reached.
+	// Defaults to 30 minutes.
+	IdleTTL time.Duration
 }
 
 type breakerBucket struct {
@@ -39,6 +49,7 @@ type breakerBucket struct {
 	halfOpenSuccess int
 	halfOpenActive  int
 	openedAt        time.Time
+	lastUsed        time.Time
 }
 
 // CircuitBreaker tracks isolated three-state circuits per key (e.g. tool or tenant:tool).
@@ -48,6 +59,8 @@ type CircuitBreaker struct {
 	openTimeout         time.Duration
 	halfOpenMaxRequests int
 	successThreshold    int
+	maxBuckets          int
+	idleTTL             time.Duration
 	now                 func() time.Time
 	buckets             map[string]*breakerBucket
 }
@@ -66,11 +79,21 @@ func NewCircuitBreaker(cfg BreakerConfig) *CircuitBreaker {
 	if cfg.SuccessThreshold <= 0 {
 		cfg.SuccessThreshold = 1
 	}
+	maxBuckets := cfg.MaxBuckets
+	if maxBuckets <= 0 {
+		maxBuckets = defaultMaxBreakerBuckets
+	}
+	idleTTL := cfg.IdleTTL
+	if idleTTL <= 0 {
+		idleTTL = 30 * time.Minute
+	}
 	return &CircuitBreaker{
 		failureThreshold:    cfg.FailureThreshold,
 		openTimeout:         cfg.OpenTimeout,
 		halfOpenMaxRequests: cfg.HalfOpenMaxRequests,
 		successThreshold:    cfg.SuccessThreshold,
+		maxBuckets:          maxBuckets,
+		idleTTL:             idleTTL,
 		now:                 time.Now,
 		buckets:             make(map[string]*breakerBucket),
 	}
@@ -185,10 +208,46 @@ func (cb *CircuitBreaker) recordHalfOpen(key string, success bool) {
 }
 
 func (cb *CircuitBreaker) getBucketLocked(key string) *breakerBucket {
+	now := cb.now()
 	b, ok := cb.buckets[key]
 	if !ok {
-		b = &breakerBucket{state: BreakerClosed}
+		cb.evictIfNeededLocked(now)
+		b = &breakerBucket{state: BreakerClosed, lastUsed: now}
 		cb.buckets[key] = b
+	} else {
+		b.lastUsed = now
 	}
 	return b
+}
+
+func (cb *CircuitBreaker) evictIfNeededLocked(now time.Time) {
+	if len(cb.buckets) < cb.maxBuckets {
+		return
+	}
+	for k, b := range cb.buckets {
+		if b.state == BreakerClosed && b.failures == 0 && now.Sub(b.lastUsed) >= cb.idleTTL {
+			delete(cb.buckets, k)
+		}
+	}
+	if len(cb.buckets) < cb.maxBuckets {
+		return
+	}
+	var (
+		oldestKey  string
+		oldestTime time.Time
+		first      = true
+	)
+	for k, b := range cb.buckets {
+		if b.state != BreakerClosed {
+			continue
+		}
+		if first || b.lastUsed.Before(oldestTime) {
+			oldestKey = k
+			oldestTime = b.lastUsed
+			first = false
+		}
+	}
+	if !first {
+		delete(cb.buckets, oldestKey)
+	}
 }

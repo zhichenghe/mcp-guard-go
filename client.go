@@ -19,6 +19,7 @@ type guardedTransport struct {
 // (including mark3labs/mcp-go, modelcontextprotocol/go-sdk, or net/http clients)
 // automatically enforces full-duplex Guard policies on outbound "tools/call"
 // requests and sanitizes tool responses before they enter the LLM context.
+// Live SSE (text/event-stream) responses are streamed without buffering.
 //
 // If base is nil, http.DefaultTransport is used.
 func (g *Guard) RoundTripper(base http.RoundTripper, cfg ...HTTPMiddlewareConfig) http.RoundTripper {
@@ -47,8 +48,19 @@ func (t *guardedTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 		return syntheticJSONRPCResponse(req, encodeJSONRPCError(nil, JSONRPCInvalidRequest, "request body exceeds maximum size")), nil
 	}
 
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) > 0 && trimmed[0] == '[' {
+		if errResp := t.guard.precheckBatch(req.Context(), t.cfg.ExtractTenant(req), t.cfg.ExtractSession(req), trimmed); len(errResp) > 0 {
+			return syntheticJSONRPCResponse(req, errResp), nil
+		}
+		clone := req.Clone(req.Context())
+		clone.Body = io.NopCloser(bytes.NewReader(body))
+		clone.ContentLength = int64(len(body))
+		return t.base.RoundTrip(clone)
+	}
+
 	var rpcReq jsonRPCRequest
-	if err := json.Unmarshal(body, &rpcReq); err != nil || rpcReq.Method != "tools/call" {
+	if err := json.Unmarshal(trimmed, &rpcReq); err != nil || rpcReq.Method != "tools/call" {
 		clone := req.Clone(req.Context())
 		clone.Body = io.NopCloser(bytes.NewReader(body))
 		clone.ContentLength = int64(len(body))
@@ -71,6 +83,7 @@ func (t *guardedTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	var (
 		upstreamStatus int
 		upstreamHeader http.Header
+		streamResp     *http.Response
 	)
 
 	out, hit, execErr := t.guard.execute(req.Context(), call, func(execCtx context.Context, _ Call) (json.RawMessage, error) {
@@ -81,6 +94,11 @@ func (t *guardedTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 		resp, rtErr := t.base.RoundTrip(clone)
 		if rtErr != nil {
 			return nil, rtErr
+		}
+		// Never buffer live SSE streams in memory; hand the live response body back to the caller.
+		if isEventStreamHeader(resp.Header) {
+			streamResp = resp
+			return nil, nil
 		}
 		defer resp.Body.Close()
 
@@ -95,11 +113,15 @@ func (t *guardedTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 		if resp.StatusCode >= 500 {
 			return respBytes, fmt.Errorf("upstream MCP server returned HTTP %d", resp.StatusCode)
 		}
-		if rpcErr := probeServerJSONRPCError(respBytes); rpcErr != nil {
+		if rpcErr := probeMCPResponseError(respBytes, t.cfg.IgnoreToolIsError); rpcErr != nil {
 			return respBytes, rpcErr
 		}
 		return respBytes, nil
 	})
+
+	if streamResp != nil {
+		return streamResp, nil
+	}
 
 	if execErr != nil {
 		if len(out) > 0 && upstreamStatus != 0 {

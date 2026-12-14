@@ -11,14 +11,19 @@ import (
 	"unicode/utf8"
 )
 
-// Schema defines a deterministic subset of JSON Schema (Draft 2020-12 compatible)
-// for validating MCP / AI Agent tool arguments before side effects execute.
+// Schema defines a deterministic JSON Schema validator (Draft 2020-12 / Pydantic /
+// Zod / FastMCP compatible) for validating MCP tool arguments before side effects run.
 type Schema struct {
-	Type                 string             `json:"type,omitempty"`
+	Type                 string             `json:"-"`
+	Types                []string           `json:"-"`
+	Nullable             bool               `json:"nullable,omitempty"`
 	Required             []string           `json:"required,omitempty"`
 	Properties           map[string]*Schema `json:"properties,omitempty"`
 	AdditionalProperties *bool              `json:"additionalProperties,omitempty"`
 	Items                *Schema            `json:"items,omitempty"`
+	AnyOf                []*Schema          `json:"anyOf,omitempty"`
+	OneOf                []*Schema          `json:"oneOf,omitempty"`
+	AllOf                []*Schema          `json:"allOf,omitempty"`
 	Enum                 []any              `json:"enum,omitempty"`
 	Const                any                `json:"const,omitempty"`
 	HasConst             bool               `json:"-"`
@@ -39,6 +44,93 @@ type Schema struct {
 	patternErr  error
 }
 
+// UnmarshalJSON supports both single-string ("type": "string") and union-array
+// ("type": ["string", "null"]) JSON Schema type declarations commonly emitted by
+// FastMCP, Pydantic, Zod, and Go reflection schema generators.
+func (s *Schema) UnmarshalJSON(data []byte) error {
+	type rawSchema struct {
+		Type                 json.RawMessage    `json:"type,omitempty"`
+		Nullable             bool               `json:"nullable,omitempty"`
+		Required             []string           `json:"required,omitempty"`
+		Properties           map[string]*Schema `json:"properties,omitempty"`
+		AdditionalProperties *bool              `json:"additionalProperties,omitempty"`
+		Items                *Schema            `json:"items,omitempty"`
+		AnyOf                []*Schema          `json:"anyOf,omitempty"`
+		OneOf                []*Schema          `json:"oneOf,omitempty"`
+		AllOf                []*Schema          `json:"allOf,omitempty"`
+		Enum                 []any              `json:"enum,omitempty"`
+		Const                json.RawMessage    `json:"const,omitempty"`
+		Pattern              string             `json:"pattern,omitempty"`
+		MinLength            *int               `json:"minLength,omitempty"`
+		MaxLength            *int               `json:"maxLength,omitempty"`
+		Minimum              *float64           `json:"minimum,omitempty"`
+		Maximum              *float64           `json:"maximum,omitempty"`
+		ExclusiveMinimum     *float64           `json:"exclusiveMinimum,omitempty"`
+		ExclusiveMaximum     *float64           `json:"exclusiveMaximum,omitempty"`
+		MultipleOf           *float64           `json:"multipleOf,omitempty"`
+		MinItems             *int               `json:"minItems,omitempty"`
+		MaxItems             *int               `json:"maxItems,omitempty"`
+		UniqueItems          bool               `json:"uniqueItems,omitempty"`
+	}
+
+	var aux rawSchema
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+
+	*s = Schema{
+		Nullable:             aux.Nullable,
+		Required:             aux.Required,
+		Properties:           aux.Properties,
+		AdditionalProperties: aux.AdditionalProperties,
+		Items:                aux.Items,
+		AnyOf:                aux.AnyOf,
+		OneOf:                aux.OneOf,
+		AllOf:                aux.AllOf,
+		Enum:                 aux.Enum,
+		Pattern:              aux.Pattern,
+		MinLength:            aux.MinLength,
+		MaxLength:            aux.MaxLength,
+		Minimum:              aux.Minimum,
+		Maximum:              aux.Maximum,
+		ExclusiveMinimum:     aux.ExclusiveMinimum,
+		ExclusiveMaximum:     aux.ExclusiveMaximum,
+		MultipleOf:           aux.MultipleOf,
+		MinItems:             aux.MinItems,
+		MaxItems:             aux.MaxItems,
+		UniqueItems:          aux.UniqueItems,
+	}
+
+	if typeBytes := bytes.TrimSpace(aux.Type); len(typeBytes) > 0 && !bytes.Equal(typeBytes, []byte("null")) {
+		if typeBytes[0] == '[' {
+			var union []string
+			if err := json.Unmarshal(typeBytes, &union); err != nil {
+				return fmt.Errorf("invalid schema type array: %w", err)
+			}
+			s.Types = union
+		} else {
+			var single string
+			if err := json.Unmarshal(typeBytes, &single); err != nil {
+				return fmt.Errorf("invalid schema type: %w", err)
+			}
+			s.Type = single
+		}
+	}
+
+	if constBytes := bytes.TrimSpace(aux.Const); len(constBytes) > 0 {
+		dec := json.NewDecoder(bytes.NewReader(constBytes))
+		dec.UseNumber()
+		var cv any
+		if err := dec.Decode(&cv); err != nil {
+			return fmt.Errorf("invalid schema const: %w", err)
+		}
+		s.Const = cv
+		s.HasConst = true
+	}
+
+	return nil
+}
+
 // ParseSchema decodes a raw JSON Schema document (such as an MCP tool's inputSchema)
 // into a validated Schema ready for deterministic argument checking.
 func ParseSchema(raw json.RawMessage) (*Schema, error) {
@@ -47,17 +139,9 @@ func ParseSchema(raw json.RawMessage) (*Schema, error) {
 		return nil, fmt.Errorf("mcpguard: empty schema JSON")
 	}
 
-	var probe map[string]json.RawMessage
-	if err := json.Unmarshal(trimmed, &probe); err != nil {
-		return nil, fmt.Errorf("mcpguard: invalid schema JSON: %w", err)
-	}
-
 	var s Schema
 	if err := json.Unmarshal(trimmed, &s); err != nil {
 		return nil, fmt.Errorf("mcpguard: invalid schema definition: %w", err)
-	}
-	if _, hasConst := probe["const"]; hasConst {
-		s.HasConst = true
 	}
 	if err := s.compilePatterns(); err != nil {
 		return nil, err
@@ -81,6 +165,21 @@ func (s *Schema) compilePatterns() error {
 	}
 	if s.Items != nil {
 		if err := s.Items.compilePatterns(); err != nil {
+			return err
+		}
+	}
+	for _, sub := range s.AnyOf {
+		if err := sub.compilePatterns(); err != nil {
+			return err
+		}
+	}
+	for _, sub := range s.OneOf {
+		if err := sub.compilePatterns(); err != nil {
+			return err
+		}
+	}
+	for _, sub := range s.AllOf {
+		if err := sub.compilePatterns(); err != nil {
 			return err
 		}
 	}
@@ -135,6 +234,10 @@ func (s *Schema) ValidateValue(val any) error {
 }
 
 func (s *Schema) validate(path string, val any) error {
+	if val == nil && s.Nullable {
+		return nil
+	}
+
 	if s.HasConst || s.Const != nil {
 		if !jsonEqual(val, s.Const) {
 			return &ValidationError{
@@ -160,9 +263,64 @@ func (s *Schema) validate(path string, val any) error {
 		}
 	}
 
-	if s.Type != "" {
+	if len(s.Types) > 0 {
+		matched := false
+		for _, t := range s.Types {
+			if checkType(path, t, val) == nil {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return &ValidationError{
+				Path:    path,
+				Message: fmt.Sprintf("expected one of %v, got %T", s.Types, val),
+			}
+		}
+	} else if s.Type != "" {
 		if err := checkType(path, s.Type, val); err != nil {
 			return err
+		}
+	}
+
+	if len(s.AllOf) > 0 {
+		for _, sub := range s.AllOf {
+			if sub != nil {
+				if err := sub.validate(path, val); err != nil {
+					return err
+				}
+			}
+		}
+	}
+
+	if len(s.AnyOf) > 0 {
+		matched := false
+		for _, sub := range s.AnyOf {
+			if sub == nil || sub.validate(path, val) == nil {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return &ValidationError{
+				Path:    path,
+				Message: "value does not match any schema in anyOf",
+			}
+		}
+	}
+
+	if len(s.OneOf) > 0 {
+		matches := 0
+		for _, sub := range s.OneOf {
+			if sub == nil || sub.validate(path, val) == nil {
+				matches++
+			}
+		}
+		if matches != 1 {
+			return &ValidationError{
+				Path:    path,
+				Message: fmt.Sprintf("value must match exactly one schema in oneOf (matched %d)", matches),
+			}
 		}
 	}
 

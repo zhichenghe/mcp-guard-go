@@ -15,7 +15,7 @@
       <img src="https://pkg.go.dev/badge/github.com/zhichenghe/mcp-guard-go.svg" alt="Go Reference" />
     </a>
     <a href="https://github.com/zhichenghe/mcp-guard-go/releases/latest">
-      <img src="https://img.shields.io/badge/Release-v0.3.0-1F6FEB?style=flat-square" alt="v0.3.0" />
+      <img src="https://img.shields.io/badge/Release-v0.4.0-1F6FEB?style=flat-square" alt="v0.4.0" />
     </a>
     <img src="https://img.shields.io/badge/Go-1.22%2B-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go 1.22+" />
     <img src="https://img.shields.io/badge/Dependencies-Zero_%28stdlib%29-1A7F37?style=flat-square" alt="Zero Dependencies" />
@@ -63,9 +63,34 @@ Production AI Agent gateways fail in eight predictable ways that prompt engineer
 
 ## Install
 
+### As a Go Library (Zero External Dependencies)
+
 ```bash
 go get github.com/zhichenghe/mcp-guard-go
 ```
+
+### As a Standalone Sidecar Reverse Proxy (Works with Python FastMCP, TypeScript, Go & Rust MCP Servers!)
+
+No Go rewrite required — drop `mcp-guard-proxy` in front of **any** existing HTTP MCP server with a declarative JSON config ([`guard.example.json`](./cmd/mcp-guard-proxy/guard.example.json)):
+
+```bash
+go install github.com/zhichenghe/mcp-guard-go/cmd/mcp-guard-proxy@latest
+mcp-guard-proxy --listen :8080 --upstream http://127.0.0.1:3000 --config guard.example.json
+```
+
+Exposes guarded MCP traffic on `:8080`, Prometheus metrics on `/metrics`, health check on `/healthz`, immediate SSE flushing (`FlushInterval: -1`), and graceful `SIGTERM` shutdown.
+
+---
+
+## Production Guarantees
+
+- **MCP Spec Fidelity**:
+  - Detects MCP `tools/call` `result.isError: true` (never caches failed tool outputs in `IdempotencyStore` and tracks them in circuit breakers).
+  - Preserves live Streamable HTTP **SSE (`text/event-stream`)** streaming (`http.Flusher` pass-through in `HTTPMiddleware`, unbuffered streaming in `RoundTripper`).
+  - Handles **JSON-RPC 2.0 batch requests** (`[{...}, {...}]`) cleanly with fail-fast Policy/Schema validation.
+  - Parses real-world **FastMCP / Pydantic / Zod** JSON Schemas including `"type": ["string", "null"]`, `anyOf`, `oneOf`, `allOf`, and `nullable`.
+- **Bounded Memory for Long-Running Gateways**: `BudgetTracker`, `RateLimiter`, and `CircuitBreaker` enforce configurable `MaxSessions` / `MaxBuckets` caps and idle `TTL` eviction (preserving active `Open` circuits) with zero background goroutines.
+- **Zero External Dependencies & Zero Flag Pollution**: `go.mod` has zero `require` lines (enforced in CI) and production code never imports `net/http/httptest`.
 
 ---
 

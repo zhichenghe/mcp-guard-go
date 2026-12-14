@@ -120,7 +120,7 @@ func (s *MemoryIdempotencyStore) Do(
 	call.output = cloneBytes(out)
 	call.err = err
 	delete(s.inflight, key)
-	if err == nil {
+	if err == nil && out != nil {
 		s.evictIfNeededLocked(s.now())
 		s.entries[key] = cachedEntry{
 			output:    cloneBytes(out),

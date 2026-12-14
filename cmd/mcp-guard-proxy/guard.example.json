@@ -1,0 +1,55 @@
+{
+  "allowed_tools": ["search_docs", "transfer_credits"],
+  "denied_tools": ["shell_exec", "delete_database"],
+  "schemas": {
+    "transfer_credits": {
+      "type": "object",
+      "required": ["account_id", "amount"],
+      "additionalProperties": false,
+      "properties": {
+        "account_id": { "type": "string", "pattern": "^acct_[a-zA-Z0-9]+$" },
+        "amount": { "type": "number", "exclusiveMinimum": 0, "maximum": 10000 },
+        "memo": { "type": ["string", "null"], "maxLength": 200 }
+      }
+    }
+  },
+  "idempotency": {
+    "ttl": "5m",
+    "max_items": 10000
+  },
+  "rate_limit": {
+    "default_rps": 20,
+    "default_burst": 40,
+    "key_by_tool": false
+  },
+  "budget": {
+    "max_steps": 25,
+    "max_tokens": 50000,
+    "session_ttl": "30m",
+    "max_sessions": 50000
+  },
+  "bulkhead": {
+    "default_limit": 8,
+    "acquire_timeout": "50ms"
+  },
+  "circuit_breaker": {
+    "by_tenant": true,
+    "failure_threshold": 3,
+    "open_timeout": "15s",
+    "half_open_max_requests": 1,
+    "success_threshold": 1
+  },
+  "retry": {
+    "max_attempts": 3,
+    "base_delay": "50ms",
+    "max_delay": "500ms",
+    "retryable_tools": ["search_docs"]
+  },
+  "default_timeout": "10s",
+  "output_guard": {
+    "max_output_bytes": 65536,
+    "truncate_on_overflow": true,
+    "redact_secrets": true,
+    "redact_pii": true
+  }
+}
