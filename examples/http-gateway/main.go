@@ -4,23 +4,31 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"log/slog"
 	"net/http"
+	"os"
 	"time"
 
 	mcpguard "github.com/zhichenghe/mcp-guard-go"
 )
 
 func main() {
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+
 	guard := mcpguard.New(
-		mcpguard.WithSchema("transfer_credits", &mcpguard.Schema{
-			Type:                 "object",
-			Required:             []string{"account_id", "amount"},
-			AdditionalProperties: mcpguard.BoolPtr(false),
-			Properties: map[string]*mcpguard.Schema{
-				"account_id": {Type: "string", MinLength: mcpguard.IntPtr(3)},
-				"amount":     {Type: "number", Minimum: mcpguard.Float64Ptr(1), Maximum: mcpguard.Float64Ptr(10000)},
-			},
+		mcpguard.WithPolicy(mcpguard.PolicyConfig{
+			AllowedTools: []string{"transfer_credits", "search_docs"},
+			DeniedTools:  []string{"shell_exec"},
 		}),
+		mcpguard.WithSchema("transfer_credits", mcpguard.MustParseSchema(json.RawMessage(`{
+			"type": "object",
+			"required": ["account_id", "amount"],
+			"additionalProperties": false,
+			"properties": {
+				"account_id": {"type": "string", "pattern": "^acct_[a-zA-Z0-9]+$"},
+				"amount":     {"type": "number", "exclusiveMinimum": 0, "maximum": 10000}
+			}
+		}`))),
 		mcpguard.WithMemoryIdempotency(5*time.Minute, 10_000),
 		mcpguard.WithBulkhead(mcpguard.BulkheadConfig{
 			DefaultLimit:   8,
@@ -34,6 +42,8 @@ func main() {
 			MaxSteps:  20,
 			MaxTokens: 50_000,
 		}),
+		mcpguard.WithTimeout(5*time.Second),
+		mcpguard.WithLogger(logger),
 	)
 
 	mcpHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -51,8 +61,9 @@ func main() {
 
 	mux := http.NewServeMux()
 	mux.Handle("/mcp", guard.HTTPMiddleware(mcpHandler))
+	mux.Handle("/metrics", guard.PrometheusHandler())
 
 	addr := ":8080"
-	fmt.Printf("MCP guarded gateway listening on %s/mcp\n", addr)
+	fmt.Printf("MCP guarded gateway listening on %s/mcp (metrics at %s/metrics)\n", addr, addr)
 	log.Fatal(http.ListenAndServe(addr, mux))
 }

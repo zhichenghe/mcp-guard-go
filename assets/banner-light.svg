@@ -1,0 +1,88 @@
+<svg width="840" height="212" viewBox="0 0 840 212" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="bg-l" x1="0" y1="0" x2="840" y2="212" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="55%" stop-color="#FAFBFD"/>
+      <stop offset="100%" stop-color="#F6F3FF"/>
+    </linearGradient>
+    <radialGradient id="glow-vl" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(720 40) rotate(140) scale(340 190)">
+      <stop offset="0%" stop-color="#8250DF" stop-opacity="0.10"/>
+      <stop offset="60%" stop-color="#0969DA" stop-opacity="0.03"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="dots-l" x="0" y="0" width="20" height="20" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="0.9" fill="#D0D7DE" fill-opacity="0.65"/>
+    </pattern>
+    <linearGradient id="top-bar-l" x1="0" y1="0" x2="840" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0969DA"/>
+      <stop offset="50%" stop-color="#8250DF"/>
+      <stop offset="100%" stop-color="#1A7F37"/>
+    </linearGradient>
+    <marker id="arr-l" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+      <path d="M 0 1 L 8 5 L 0 9 z" fill="#57606A"/>
+    </marker>
+  </defs>
+
+  <rect x="0.5" y="0.5" width="839" height="211" rx="12" fill="url(#bg-l)" stroke="#D0D7DE"/>
+  <rect x="1" y="1" width="838" height="210" rx="11.5" fill="url(#dots-l)"/>
+  <rect x="1" y="1" width="838" height="210" rx="11.5" fill="url(#glow-vl)"/>
+  <rect x="24" y="0.5" width="792" height="2" rx="1" fill="url(#top-bar-l)" opacity="0.8"/>
+
+  <!-- Top Header -->
+  <text x="28" y="34" fill="#8250DF" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="700" letter-spacing="1.2">GO STDLIB · ZERO DEPENDENCIES · MCP JSON-RPC 2.0</text>
+  <g transform="translate(652, 18)">
+    <rect x="0" y="0" width="160" height="22" rx="11" fill="#DAFBE1" stroke="#2DA44E" stroke-opacity="0.5"/>
+    <circle cx="14" cy="11" r="3.5" fill="#1A7F37"/>
+    <text x="25" y="14.5" fill="#116329" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.2" font-weight="600">v0.2.0 · 707 ns/op</text>
+  </g>
+
+  <text x="28" y="74" fill="#1F2328" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="34" font-weight="700" letter-spacing="-0.8">mcp-guard-go</text>
+  <text x="28" y="100" fill="#57606A" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14">Deterministic Guardrails &amp; Multi-Tenant Reliability Middleware for Go MCP &amp; AI Agent Tool Pipelines</text>
+
+  <!-- 6-Stage Guardrail Pipeline Strip -->
+  <g transform="translate(28, 120)">
+    <!-- Stage 1 -->
+    <rect x="0" y="0" width="118" height="52" rx="7" fill="#FFFFFF" stroke="#D0D7DE"/>
+    <rect x="10" y="0" width="40" height="2.5" rx="1.25" fill="#CF222E"/>
+    <text x="10" y="21" fill="#CF222E" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9.2" font-weight="700">01 · POLICY</text>
+    <text x="10" y="38" fill="#57606A" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="10.5">Allow/Deny ACL</text>
+    <line x1="120" y1="26" x2="130" y2="26" stroke="#57606A" stroke-width="1.2" marker-end="url(#arr-l)"/>
+
+    <!-- Stage 2 -->
+    <rect x="133" y="0" width="118" height="52" rx="7" fill="#FFFFFF" stroke="#D0D7DE"/>
+    <rect x="143" y="0" width="40" height="2.5" rx="1.25" fill="#0969DA"/>
+    <text x="143" y="21" fill="#0969DA" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9.2" font-weight="700">02 · SCHEMA</text>
+    <text x="143" y="38" fill="#57606A" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="10.5">MCP inputSchema</text>
+    <line x1="253" y1="26" x2="263" y2="26" stroke="#57606A" stroke-width="1.2" marker-end="url(#arr-l)"/>
+
+    <!-- Stage 3 -->
+    <rect x="266" y="0" width="118" height="52" rx="7" fill="#FFFFFF" stroke="#D0D7DE"/>
+    <rect x="276" y="0" width="40" height="2.5" rx="1.25" fill="#1A7F37"/>
+    <text x="276" y="21" fill="#1A7F37" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9.2" font-weight="700">03 · DEDUPE</text>
+    <text x="276" y="38" fill="#57606A" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="10.5">Singleflight+TTL</text>
+    <line x1="386" y1="26" x2="396" y2="26" stroke="#57606A" stroke-width="1.2" marker-end="url(#arr-l)"/>
+
+    <!-- Stage 4 -->
+    <rect x="399" y="0" width="118" height="52" rx="7" fill="#FFFFFF" stroke="#D0D7DE"/>
+    <rect x="409" y="0" width="40" height="2.5" rx="1.25" fill="#9A6700"/>
+    <text x="409" y="21" fill="#9A6700" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9.2" font-weight="700">04 · BUDGET</text>
+    <text x="409" y="38" fill="#57606A" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="10.5">Steps + Refund</text>
+    <line x1="519" y1="26" x2="529" y2="26" stroke="#57606A" stroke-width="1.2" marker-end="url(#arr-l)"/>
+
+    <!-- Stage 5 -->
+    <rect x="532" y="0" width="118" height="52" rx="7" fill="#FFFFFF" stroke="#D0D7DE"/>
+    <rect x="542" y="0" width="40" height="2.5" rx="1.25" fill="#8250DF"/>
+    <text x="542" y="21" fill="#8250DF" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9.2" font-weight="700">05 · BULKHEAD</text>
+    <text x="542" y="38" fill="#57606A" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="10.5">Tenant Quotas</text>
+    <line x1="652" y1="26" x2="662" y2="26" stroke="#57606A" stroke-width="1.2" marker-end="url(#arr-l)"/>
+
+    <!-- Stage 6 -->
+    <rect x="665" y="0" width="119" height="52" rx="7" fill="#FFFFFF" stroke="#D0D7DE"/>
+    <rect x="675" y="0" width="40" height="2.5" rx="1.25" fill="#0E7490"/>
+    <text x="675" y="21" fill="#0E7490" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9.2" font-weight="700">06 · BREAKER</text>
+    <text x="675" y="38" fill="#57606A" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="10.5">3-State+Timeout</text>
+  </g>
+
+  <!-- Footer Strip -->
+  <text x="420" y="196" text-anchor="middle" fill="#6E7781" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10">HTTP &amp; stdio JSON-RPC 2.0  ·  Prometheus /metrics  ·  slog  ·  go test -race &amp; fuzz clean</text>
+</svg>

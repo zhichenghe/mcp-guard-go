@@ -7,20 +7,25 @@ import (
 
 // Sentinel errors returned by Guard stages.
 var (
+	ErrToolDenied          = errors.New("mcpguard: tool call denied by policy")
 	ErrSchemaValidation    = errors.New("mcpguard: argument schema validation failed")
 	ErrBulkheadFull        = errors.New("mcpguard: tenant concurrency bulkhead full")
 	ErrCircuitOpen         = errors.New("mcpguard: tool circuit breaker open")
 	ErrStepBudgetExceeded  = errors.New("mcpguard: session step budget exceeded")
 	ErrTokenBudgetExceeded = errors.New("mcpguard: session token budget exceeded")
+	ErrExecutionTimeout    = errors.New("mcpguard: tool execution timed out")
 	ErrInvalidCall         = errors.New("mcpguard: invalid tool call")
 )
 
-// JSON-RPC 2.0 error codes used by HTTPMiddleware.
+// JSON-RPC 2.0 error codes used by HTTPMiddleware and HandleJSONRPC.
 const (
 	JSONRPCParseError     = -32700
 	JSONRPCInvalidRequest = -32600
 	JSONRPCInvalidParams  = -32602
+	JSONRPCInternalError  = -32603
 	JSONRPCBudgetExceeded = -32002
+	JSONRPCToolDenied     = -32003
+	JSONRPCTimeout        = -32004
 	JSONRPCBulkheadFull   = -32029
 	JSONRPCCircuitOpen    = -32053
 )
@@ -47,6 +52,10 @@ func JSONRPCErrorCode(err error) int {
 	switch {
 	case errors.Is(err, ErrSchemaValidation):
 		return JSONRPCInvalidParams
+	case errors.Is(err, ErrToolDenied):
+		return JSONRPCToolDenied
+	case errors.Is(err, ErrExecutionTimeout):
+		return JSONRPCTimeout
 	case errors.Is(err, ErrBulkheadFull):
 		return JSONRPCBulkheadFull
 	case errors.Is(err, ErrCircuitOpen):

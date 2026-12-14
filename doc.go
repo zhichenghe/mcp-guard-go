@@ -2,11 +2,13 @@
 // multi-tenant reliability primitives for Go MCP (Model Context Protocol,
 // JSON-RPC 2.0) and AI Agent tool execution pipelines.
 //
-// Core capabilities:
-//   - Deterministic JSON Schema argument validation before side effects run
+// Core capabilities (Go stdlib only):
+//   - Tool access-control policies (allowlists, denylists, per-tenant rules, custom validators)
+//   - Deterministic JSON Schema validation (including ParseSchema for raw MCP inputSchema)
 //   - In-flight singleflight + TTL idempotency deduplication
-//   - Per-tenant Bulkhead concurrency isolation against noisy-neighbor tools
-//   - Three-state (Closed / Open / Half-Open) per-tool circuit breaker
-//   - Per-session MaxSteps and MaxTokens budget enforcement
-//   - Drop-in net/http middleware for JSON-RPC 2.0 MCP "tools/call" endpoints
+//   - Per-session step & token budgets with automatic rollback on bulkhead/breaker rejection
+//   - Per-tenant concurrency bulkhead isolation
+//   - Three-state circuit breakers (Closed / Open / Half-Open)
+//   - Per-tool and default execution timeouts
+//   - Zero-dependency Prometheus /metrics exposition and net/http + transport-agnostic JSON-RPC adapters
 package mcpguard

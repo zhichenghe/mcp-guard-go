@@ -65,6 +65,35 @@ func (t *BudgetTracker) Reserve(sessionID string, estimatedTokens int) error {
 	return nil
 }
 
+// Refund atomically rolls back a previously reserved step/token budget when a
+// downstream guardrail (such as bulkhead or circuit breaker) rejects the call
+// before the tool handler executes.
+func (t *BudgetTracker) Refund(sessionID string, steps, tokens int) {
+	if t == nil || sessionID == "" {
+		return
+	}
+	if steps < 0 {
+		steps = 0
+	}
+	if tokens < 0 {
+		tokens = 0
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	u, ok := t.usage[sessionID]
+	if !ok {
+		return
+	}
+	u.Steps -= steps
+	if u.Steps < 0 {
+		u.Steps = 0
+	}
+	u.Tokens -= tokens
+	if u.Tokens < 0 {
+		u.Tokens = 0
+	}
+}
+
 // AddTokens records additional post-execution token usage (e.g. from tool responses).
 func (t *BudgetTracker) AddTokens(sessionID string, tokens int) {
 	if t == nil || sessionID == "" || tokens <= 0 {

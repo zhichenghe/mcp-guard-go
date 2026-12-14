@@ -22,6 +22,22 @@ jobs:
         with:
           go-version: ${{ matrix.go-version }}
 
+      - name: Verify Zero External Dependencies
+        run: |
+          if grep -q "^require " go.mod; then
+            echo "Error: mcp-guard-go core module must remain zero-dependency."
+            exit 1
+          fi
+
+      - name: Check Formatting
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "Unformatted files:"
+            echo "$unformatted"
+            exit 1
+          fi
+
       - name: Vet
         run: go vet ./...
 

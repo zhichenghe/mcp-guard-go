@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
+	"regexp"
+	"sync"
 	"unicode/utf8"
 )
 
-// Schema defines a deterministic subset of JSON Schema for validating
-// MCP / AI Agent tool arguments before side effects execute.
+// Schema defines a deterministic subset of JSON Schema (Draft 2020-12 compatible)
+// for validating MCP / AI Agent tool arguments before side effects execute.
 type Schema struct {
 	Type                 string             `json:"type,omitempty"`
 	Required             []string           `json:"required,omitempty"`
@@ -17,12 +20,78 @@ type Schema struct {
 	AdditionalProperties *bool              `json:"additionalProperties,omitempty"`
 	Items                *Schema            `json:"items,omitempty"`
 	Enum                 []any              `json:"enum,omitempty"`
+	Const                any                `json:"const,omitempty"`
+	HasConst             bool               `json:"-"`
+	Pattern              string             `json:"pattern,omitempty"`
 	MinLength            *int               `json:"minLength,omitempty"`
 	MaxLength            *int               `json:"maxLength,omitempty"`
 	Minimum              *float64           `json:"minimum,omitempty"`
 	Maximum              *float64           `json:"maximum,omitempty"`
+	ExclusiveMinimum     *float64           `json:"exclusiveMinimum,omitempty"`
+	ExclusiveMaximum     *float64           `json:"exclusiveMaximum,omitempty"`
+	MultipleOf           *float64           `json:"multipleOf,omitempty"`
 	MinItems             *int               `json:"minItems,omitempty"`
 	MaxItems             *int               `json:"maxItems,omitempty"`
+	UniqueItems          bool               `json:"uniqueItems,omitempty"`
+
+	patternOnce sync.Once
+	patternRe   *regexp.Regexp
+	patternErr  error
+}
+
+// ParseSchema decodes a raw JSON Schema document (such as an MCP tool's inputSchema)
+// into a validated Schema ready for deterministic argument checking.
+func ParseSchema(raw json.RawMessage) (*Schema, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return nil, fmt.Errorf("mcpguard: empty schema JSON")
+	}
+
+	var probe map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &probe); err != nil {
+		return nil, fmt.Errorf("mcpguard: invalid schema JSON: %w", err)
+	}
+
+	var s Schema
+	if err := json.Unmarshal(trimmed, &s); err != nil {
+		return nil, fmt.Errorf("mcpguard: invalid schema definition: %w", err)
+	}
+	if _, hasConst := probe["const"]; hasConst {
+		s.HasConst = true
+	}
+	if err := s.compilePatterns(); err != nil {
+		return nil, err
+	}
+	return &s, nil
+}
+
+func (s *Schema) compilePatterns() error {
+	if s == nil {
+		return nil
+	}
+	if s.Pattern != "" {
+		if _, err := s.compiledPattern(); err != nil {
+			return fmt.Errorf("mcpguard: invalid schema pattern %q: %w", s.Pattern, err)
+		}
+	}
+	for _, prop := range s.Properties {
+		if err := prop.compilePatterns(); err != nil {
+			return err
+		}
+	}
+	if s.Items != nil {
+		if err := s.Items.compilePatterns(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Schema) compiledPattern() (*regexp.Regexp, error) {
+	s.patternOnce.Do(func() {
+		s.patternRe, s.patternErr = regexp.Compile(s.Pattern)
+	})
+	return s.patternRe, s.patternErr
 }
 
 // BoolPtr returns a pointer to v for convenience when constructing Schema values.
@@ -35,6 +104,7 @@ func IntPtr(v int) *int { return &v }
 func Float64Ptr(v float64) *float64 { return &v }
 
 // ValidateRaw decodes raw JSON and validates it against s.
+// Trailing non-whitespace bytes after the root JSON value are rejected.
 func (s *Schema) ValidateRaw(raw json.RawMessage) error {
 	if s == nil {
 		return nil
@@ -49,6 +119,10 @@ func (s *Schema) ValidateRaw(raw json.RawMessage) error {
 	if err := dec.Decode(&val); err != nil {
 		return &ValidationError{Message: fmt.Sprintf("invalid JSON: %v", err)}
 	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		return &ValidationError{Message: "unexpected trailing tokens in JSON payload"}
+	}
 	return s.ValidateValue(val)
 }
 
@@ -61,6 +135,15 @@ func (s *Schema) ValidateValue(val any) error {
 }
 
 func (s *Schema) validate(path string, val any) error {
+	if s.HasConst || s.Const != nil {
+		if !jsonEqual(val, s.Const) {
+			return &ValidationError{
+				Path:    path,
+				Message: fmt.Sprintf("value %v must equal const %v", val, s.Const),
+			}
+		}
+	}
+
 	if len(s.Enum) > 0 {
 		matched := false
 		for _, allowed := range s.Enum {
@@ -98,6 +181,21 @@ func (s *Schema) validate(path string, val any) error {
 				Message: fmt.Sprintf("string length %d exceeds maxLength %d", n, *s.MaxLength),
 			}
 		}
+		if s.Pattern != "" {
+			re, err := s.compiledPattern()
+			if err != nil {
+				return &ValidationError{
+					Path:    path,
+					Message: fmt.Sprintf("invalid schema pattern %q: %v", s.Pattern, err),
+				}
+			}
+			if !re.MatchString(v) {
+				return &ValidationError{
+					Path:    path,
+					Message: fmt.Sprintf("string does not match pattern %q", s.Pattern),
+				}
+			}
+		}
 
 	case json.Number, float64, float32, int, int64, int32, uint, uint64:
 		f, ok := toFloat64(v)
@@ -112,6 +210,27 @@ func (s *Schema) validate(path string, val any) error {
 				return &ValidationError{
 					Path:    path,
 					Message: fmt.Sprintf("number %v exceeds maximum %v", f, *s.Maximum),
+				}
+			}
+			if s.ExclusiveMinimum != nil && f <= *s.ExclusiveMinimum {
+				return &ValidationError{
+					Path:    path,
+					Message: fmt.Sprintf("number %v must be greater than exclusiveMinimum %v", f, *s.ExclusiveMinimum),
+				}
+			}
+			if s.ExclusiveMaximum != nil && f >= *s.ExclusiveMaximum {
+				return &ValidationError{
+					Path:    path,
+					Message: fmt.Sprintf("number %v must be less than exclusiveMaximum %v", f, *s.ExclusiveMaximum),
+				}
+			}
+			if s.MultipleOf != nil && *s.MultipleOf > 0 {
+				quotient := f / *s.MultipleOf
+				if math.Abs(quotient-math.Round(quotient)) > 1e-9 {
+					return &ValidationError{
+						Path:    path,
+						Message: fmt.Sprintf("number %v is not a multiple of %v", f, *s.MultipleOf),
+					}
 				}
 			}
 		}
@@ -154,6 +273,18 @@ func (s *Schema) validate(path string, val any) error {
 			return &ValidationError{
 				Path:    path,
 				Message: fmt.Sprintf("array length %d exceeds maxItems %d", len(v), *s.MaxItems),
+			}
+		}
+		if s.UniqueItems && len(v) > 1 {
+			for i := 0; i < len(v); i++ {
+				for j := i + 1; j < len(v); j++ {
+					if jsonEqual(v[i], v[j]) {
+						return &ValidationError{
+							Path:    fmt.Sprintf("%s[%d]", path, j),
+							Message: "array items must be unique",
+						}
+					}
+				}
 			}
 		}
 		if s.Items != nil {
